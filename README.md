@@ -1,160 +1,234 @@
-# CampusCare Lite
+# CampusCare Lite — Serverless Campus Complaint Management System
 
-A serverless campus complaint system built on Cloudflare Workers, the D1 database and a cron trigger.
-Students submit complaints (with an optional photo or PDF), an admin resolves them, and a scheduled
-job writes a daily summary report. No server is created, patched or managed anywhere in this project.
+**Live Deployment:** https://campuscare-lite.rkcloud.workers.dev
 
-**Live demo:** `https://campuscare-lite.<your-subdomain>.workers.dev` (replace after deploying)
+CampusCare Lite is a **serverless, event-driven** campus complaint portal built on **Cloudflare Workers**, **Cloudflare D1 (SQLite)**, **Workers Static Assets**, and **Cloudflare Cron Triggers**.  
+Students can submit complaints with optional photo or PDF evidence, track their submissions, and view live analytics—while an admin can resolve or reopen complaints and a scheduled cron job generates a daily summary report automatically.
 
 ---
 
-## 1. Why this project (cloud computing view)
+## 1. Project Idea & Problem Statement
 
-The goal is to show cloud computing fundamentals in a working application, not only a web page.
+- **Problem:** In a campus environment, students need an easy way to report issues (Hostel, Mess, Network, Academics, Library, Transport, etc.) and track whether they are resolved, while admins need a quick dashboard and daily summary reports.
+- **Cloud Goal:** Build and deploy a full-stack cloud application **without provisioning or managing any 24x7 server (VM)**. The backend runs only on demand when an HTTP request arrives or when the daily cron schedule fires.
 
-| Cloud concept | Where it appears in this project |
+---
+
+## 2. Cloud Computing Concepts Demonstrated
+
+| Cloud Concept | Implementation in CampusCare Lite |
 |---|---|
-| Serverless / FaaS (Function as a Service) | The Worker in `src/index.js` is a function. The provider runs it, I never manage a server |
-| Event-driven architecture | The code runs only on an event: an HTTP request or a cron schedule |
-| Scheduled trigger | A cron trigger runs the report job every day at 8:00 AM IST (`scheduled()` handler) |
-| Managed database (DBaaS) | Cloudflare D1. No installation, patching or manual scaling |
-| Auto-scaling | The platform starts more instances when traffic grows and stops them when it falls |
-| Pay-per-use / scale to zero | Nothing runs while idle, so nothing is consumed or billed |
-| Global edge network | Code runs in Cloudflare data centres close to the user |
-| Infrastructure as Code | `wrangler.toml` describes the cron schedule, database binding and static files as text |
-| Secrets management | The admin key is stored with `wrangler secret put`, not in the code |
-| Public cloud model | Cloudflare is a public cloud shared by many customers |
-| Shared responsibility | The provider secures and runs the platform. I secure the application code and the admin key |
+| **Serverless / FaaS (Function as a Service)** | Backend logic in `src/index.js` runs as a Cloudflare Worker (`fetch()` and `scheduled()`), with zero server/OS management. |
+| **Event-Driven Architecture** | Execution happens only on two events: incoming HTTP requests (`/api/*`) and scheduled cron events. |
+| **Managed Database (DBaaS)** | **Cloudflare D1** (`campuscare-db`) provides a serverless SQLite database bound to the Worker via `env.DB`. |
+| **Scheduled Triggers (Cron)** | Configured in `wrangler.toml` (`30 2 * * *` UTC = **8:00 AM IST daily**) to automatically record daily summary reports. |
+| **Static Asset Hosting at Edge** | `public/index.html` is served directly from Cloudflare's edge network via the `[assets]` binding. |
+| **Infrastructure as Code (IaC)** | `wrangler.toml` declaratively defines the Worker entry point, static assets, D1 database binding, and cron trigger. |
+| **Secrets Management** | `ADMIN_KEY` is stored encrypted in Cloudflare (`wrangler secret put ADMIN_KEY`) instead of hardcoding credentials. |
+| **Scale-to-Zero & Auto-Scaling** | Scales automatically under load and consumes zero compute when idle while staying deployed 24x7. |
+| **Shared Responsibility Model** | Cloudflare secures and patches the runtime, network, and hardware; our code handles validation, SQL binding, and admin key checks. |
 
-## 2. Regular cloud server vs serverless
+---
 
-| | Regular cloud server (VM / IaaS) | This project (serverless) |
+## 3. Traditional Server (IaaS) vs. Serverless (This Project)
+
+| Aspect | Traditional VM / Server (e.g., AWS EC2) | Serverless (Cloudflare Workers + D1) |
 |---|---|---|
-| Setup | Create a VM, install the OS, Node and a database | Write a function and a config file |
-| Runs | 24x7, even with no users | Only when a request or the cron fires |
-| Cost | Billed for the whole time it is running | Free tier / pay for actual use |
-| Scaling | Configure load balancers and extra VMs | Automatic |
-| Maintenance | OS patches, security updates, monitoring | Handled by the provider |
-| Cron job | `crontab` on the server. If the server is off, the job does not run | Managed trigger, no server needed |
-| Better for | Long-running apps, full control, special software | Small APIs, scheduled jobs, unpredictable traffic |
+| **Setup** | Provision VM, install OS, Node.js, reverse proxy, and DB | Write Worker code + `wrangler.toml` + `schema.sql` |
+| **Execution** | Runs 24x7 even with zero traffic | Runs only when a request or cron event triggers |
+| **Scaling** | Manual load balancers / auto-scaling groups | Automatic at Cloudflare edge |
+| **Maintenance** | Manual OS updates, security patches, uptime monitoring | Fully managed by Cloudflare |
+| **Cron Jobs** | Server `crontab` fails if the VM is stopped | Managed Cloudflare Cron Trigger runs reliably |
+| **Idle Cost** | Paid/consumed while server stays on | Nothing executes while idle (free tier friendly) |
 
-The daily report is a good example. On a VM, a job that takes one second would still need a server running all day.
+---
 
-## 3. Architecture
+## 4. System Architecture
 
+```text
++-------------------------------------------------------------------+
+|                        Student / Admin Browser                    |
+|              (Single-page UI: public/index.html)                  |
++---------------------------------+---------------------------------+
+                                  |
+             +--------------------+--------------------+
+             | Static UI (/)                           | API Calls (/api/*)
+             v                                         v
++-------------------------+               +-------------------------+
+| Cloudflare Edge Assets  |               |   Cloudflare Worker     |
+|    ([assets] binding)   |               |     (src/index.js)      |
++-------------------------+               |  - fetch() handler      |
+                                          |  - scheduled() handler  |
+                                          +------------+------------+
+                                                       ^
++-------------------------+                            | SQL (env.DB)
+| Cloudflare Cron Trigger |----------------------------+
+|   "30 2 * * *" (UTC)    |                            v
+|   Daily 8:00 AM IST     |               +-------------------------+
++-------------------------+               |     Cloudflare D1       |
+                                          |     (campuscare-db)     |
+                                          |  - complaints           |
+                                          |  - attachments          |
+                                          |  - reports              |
+                                          +-------------------------+
 ```
-Browser (static UI from /public)
-        |
-        |  HTTP  /api/*
-        v
-Cloudflare Worker  (src/index.js)  -----> D1 database (complaints, attachments, reports)
-        ^
-        |  scheduled event
-Cron trigger (daily, 8:00 AM IST = 02:30 UTC)
-```
 
-**AWS equivalent (for comparison):**
+### Cloud Service Mapping (Cloudflare vs. AWS)
 
-| This project | AWS service |
-|---|---|
-| Worker | Lambda |
-| API routes | API Gateway |
-| D1 | DynamoDB |
-| Cron trigger | EventBridge schedule |
+| Role | Used in This Project (Cloudflare) | Equivalent in AWS |
+|---|---|---|
+| Serverless Compute (FaaS) | Cloudflare Workers (`fetch` / `scheduled`) | AWS Lambda |
+| API Routing | Worker URL & `/api/*` (`run_worker_first`) | Amazon API Gateway |
+| Serverless Database | Cloudflare D1 (SQLite) | Amazon DynamoDB / Aurora Serverless |
+| Scheduled Jobs | Cloudflare Cron Triggers | Amazon EventBridge Scheduler |
+| Secrets | Wrangler Secrets (`wrangler secret`) | AWS Secrets Manager / SSM |
+| Static UI Hosting | Workers Static Assets (`[assets]`) | Amazon S3 + CloudFront |
 
-The original CampusCare design targets AWS (Lambda, API Gateway, DynamoDB, Cognito, S3, SNS).
-This version uses the same serverless idea on Cloudflare because it is free and needs no card.
+*(Note: The `CampusCare/` directory in this repository contains the AWS reference architecture, while `campuscare-lite/` is the live, free-tier Cloudflare implementation.)*
 
-## 4. Features
+---
 
-- Submit a complaint: title, category, optional location, description (max 500 characters) and optional JPG, PNG or PDF evidence
-- Dashboard with total, open, resolved and resolution-rate cards
-- My Complaints (this browser only), All Complaints with search and filters
-- Admin Panel: mark complaints resolved or reopen them, run the report job manually
-- Reports page: history of reports written by the cron job and a complaints-by-category chart
-- Notification bell: red dot when one of your complaints has been resolved
+## 5. Features Implemented
 
-## 5. Project structure
+- **Submit Complaint:** Title (max 100 chars), category (`Hostel`, `Mess`, `Network`, `Academics`, `Library`, `Transport`, `Other`), optional location, description (max 500 chars), and optional evidence file (JPG, PNG, or PDF up to 250 KB).
+- **Client-Side Image Compression:** Large JPG/PNG photos are automatically resized/compressed in the browser using HTML5 `<canvas>` before upload to stay within the 250 KB limit.
+- **Live Dashboard:** Displays Total, Open, Resolved, and Resolution Rate (%) cards fetched from D1.
+- **My Complaints & Notifications:** Tracks browser submissions via a local `client_id` and highlights a red notification dot on the bell icon when any of your complaints are marked resolved.
+- **All Complaints with Search & Filters:** Filter complaints by status (`open` / `resolved`), category, or keyword search.
+- **Admin Panel:** Protected by `x-admin-key`; allows marking complaints as `resolved` or reopening them (`open`), plus triggering a manual summary report.
+- **Reports & Category Analytics:** Shows daily cron/manual report history from the `reports` table along with a category-wise bar chart.
 
-```
+---
+
+## 6. Tech Stack & Project Structure
+
+- **Frontend:** Vanilla HTML5, CSS3, JavaScript (`public/index.html`)
+- **Backend Runtime:** Cloudflare Workers (ES Modules, `src/index.js`)
+- **Database:** Cloudflare D1 (`schema.sql`)
+- **Tooling / CLI:** Node.js + Wrangler v4 (`package.json`, `wrangler.toml`)
+
+```text
 campuscare-lite/
-  public/index.html   The UI (single static page)
-  src/index.js        Worker: HTTP API + scheduled cron handler
-  schema.sql          D1 tables: complaints, attachments, reports
-  wrangler.toml       Infrastructure config: cron, database, static assets
-  package.json        Scripts and the wrangler dependency
+├── public/
+│   └── index.html        # Single-page UI (Dashboard, Submit, My/All Complaints, Admin, Reports)
+├── src/
+│   └── index.js          # Cloudflare Worker: HTTP API (fetch) + Cron job (scheduled)
+├── schema.sql            # D1 SQL schema: complaints, attachments, reports tables
+├── wrangler.toml         # IaC config: Worker name, [assets], [triggers] cron, [[d1_databases]]
+├── package.json          # npm scripts for dev, DB migrations, deploy, and logs
+├── .dev.vars             # Local-only ADMIN_KEY (git-ignored)
+└── README.md             # Project documentation
 ```
 
-## 6. API
+---
 
-| Method and path | Who | What it does |
-|---|---|---|
-| `POST /api/complaints` | Public | Validate and save a complaint (and attachment) |
-| `GET /api/complaints` | Public | List complaints. `?client_id=` returns only that browser's complaints |
-| `GET /api/complaints/:id/attachment` | Public | Download the attachment |
-| `PATCH /api/complaints/:id` | Admin | Set status to `open` or `resolved` |
-| `GET /api/stats` | Public | Totals, resolution rate and counts by category |
-| `GET /api/reports` | Public | Report history |
-| `POST /api/run-report` | Admin | Run the report job now (same function as the cron) |
+## 7. Database Schema (`schema.sql`)
 
-Admin routes need the header `x-admin-key`. A wrong or missing key returns `401`.
+1. **`complaints`** — Stores complaint records:
+   - `id`, `title`, `category`, `location`, `description`, `status` (`open` / `resolved`), `submitted_by`, `client_id`, `created_at`, `resolved_at`
+2. **`attachments`** — Stores optional uploaded evidence (Base64 encoded, max 250 KB):
+   - `complaint_id`, `file_name`, `mime`, `data`
+3. **`reports`** — Stores periodic summary snapshots generated by cron or manual admin trigger:
+   - `id`, `run_at`, `trigger_type` (`cron` / `manual`), `open_count`, `resolved_count`, `total_count`
 
-## 7. Run locally
+---
 
-Requirements: Node.js 22 or newer and npm.
+## 8. API Endpoints (`src/index.js`)
 
+| Method | Endpoint | Access | Description |
+|---|---|---|---|
+| `POST` | `/api/complaints` | Public | Validates input & magic bytes of optional attachment, inserts into D1 (`201`) |
+| `GET` | `/api/complaints` | Public | Lists up to 100 latest complaints (supports `?client_id=` filter) |
+| `GET` | `/api/complaints/:id/attachment` | Public | Streams binary attachment with `nosniff` and restrictive CSP headers |
+| `PATCH` | `/api/complaints/:id` | Admin (`x-admin-key`) | Updates status to `open` or `resolved` and sets/clears `resolved_at` |
+| `GET` | `/api/stats` | Public | Returns `total`, `open`, `resolved`, `rate`, and `by_category` counts |
+| `GET` | `/api/reports` | Public | Lists up to 20 latest generated summary reports |
+| `POST` | `/api/run-report` | Admin (`x-admin-key`) | Manually invokes `generateReport(env, "manual")` |
+
+---
+
+## 9. Security Measures
+
+- **Secret Protection:** `ADMIN_KEY` is stored via `wrangler secret put ADMIN_KEY` in Cloudflare (and `.dev.vars` locally, which is git-ignored). Missing/wrong `x-admin-key` returns `401 Unauthorized`.
+- **Magic-Byte File Verification:** `sniffMime()` inspects the actual file header bytes (`PNG`, `JPEG`, `PDF`) rather than trusting file extensions or client MIME types.
+- **Safe Attachment Serving:** Attachments are served with `x-content-type-options: nosniff` and `content-security-policy: sandbox; default-src 'none'; img-src 'self' data:`.
+- **SQL Injection Prevention:** All D1 queries use parameterized `.bind(...)` statements.
+- **XSS Prevention:** UI renders all user-supplied fields using `textContent` rather than `innerHTML`.
+
+---
+
+## 10. End-to-End Setup & Deployment Steps
+
+### Prerequisites
+- Node.js (v22+) and npm
+- A free Cloudflare account (no credit card required for Workers + D1 free tier)
+
+### Step 1: Install Dependencies & Run Locally
 ```powershell
 cd campuscare-lite
 npm install
-echo ADMIN_KEY=admin123 > .dev.vars     # local admin key (this file is git-ignored)
-npm run db:local                        # create local tables
-npm run dev                             # open http://localhost:8787
+echo ADMIN_KEY=admin123 > .dev.vars
+npm run db:local
+npm run dev
 ```
+- Local app runs at `http://localhost:8787`.
+- Test local cron execution by visiting `http://localhost:8787/__scheduled?cron=30+2+*+*+*`.
 
-To test the cron locally, open `http://localhost:8787/__scheduled?cron=30+2+*+*+*` while `npm run dev` is running.
-
-## 8. Deploy to Cloudflare (free, no card)
-
+### Step 2: Authenticate Wrangler with Cloudflare
 ```powershell
-npx wrangler login                           # one time, allow in the browser
-npx wrangler d1 create campuscare-db         # prints a database_id
+npx wrangler login
 ```
 
-Paste the `database_id` into `wrangler.toml`, then:
-
+### Step 3: Create & Bind Cloudflare D1 Database
 ```powershell
-npm run db:remote                            # create tables in the cloud database
-npx wrangler secret put ADMIN_KEY            # type your admin password
-npm run deploy                               # prints the live URL
-npm run logs                                 # watch live logs
+npx wrangler d1 create campuscare-db
+```
+Copy the returned `database_id` into `wrangler.toml` under `[[d1_databases]]`:
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "campuscare-db"
+database_id = "4de3f06e-6d24-408f-bddb-5ae0c11438ca"
 ```
 
-For a live cron demo, change `crons` in `wrangler.toml` to `["* * * * *"]` (every minute),
-deploy, and watch `npm run logs`. Change it back to `["30 2 * * *"]` afterwards.
-Cron times are in UTC, and IST is UTC + 5:30.
+### Step 4: Initialize Remote Database Tables
+```powershell
+npm run db:remote
+```
 
-## 9. Demo flow
+### Step 5: Set Production Admin Secret
+```powershell
+npx wrangler secret put ADMIN_KEY
+```
 
-1. Open the live URL and submit a complaint. The stats update.
-2. Show it in All Complaints (it is read back from the database).
-3. In Admin Panel, enter a wrong key (error), then the correct key and mark it resolved.
-4. Click Run report now, then open Reports to see the new row.
-5. Open the Cloudflare dashboard: Workers & Pages, then the project, to show the cron trigger and logs.
+### Step 6: Deploy to Cloudflare Edge
+```powershell
+npm run deploy
+```
+This publishes both the static UI and Worker API + Cron trigger to:  
+**https://campuscare-lite.rkcloud.workers.dev**
 
-## 10. Security measures
+### Step 7: Live Tail Logs (Optional Monitoring)
+```powershell
+npm run logs
+```
 
-- Admin endpoints require a secret key stored as a platform secret, not in the code
-- All input is validated on the server (lengths, category list, status values)
-- Attachments are limited to 250 KB, and the real file type is detected from the file's first bytes, so a renamed file is rejected
-- Attachments are served with `nosniff` and a restrictive Content-Security-Policy
-- Database queries use bound parameters (no SQL injection)
-- User text is rendered with `textContent` in the UI (no XSS)
+---
 
-## 11. Limitations
+## 11. Live Presentation / Demo Script (5-Minute Walkthrough)
 
-- Admin login is a single shared key, not real user authentication
-- "My Complaints" is tied to a random ID stored in the browser, not to an account
-- Attachments are stored as base64 text in D1. A production system would use object storage (S3 or R2)
-- No email notifications
-- Serverless functions are stateless and have execution time limits, so they are not suited to long-running work
-- Tied to one provider (vendor lock-in)
+1. **Introduction (30s):** Open https://campuscare-lite.rkcloud.workers.dev and explain that the entire app runs serverless on Cloudflare edge without any always-on VM.
+2. **Submit Complaint (1m):** Fill in a sample complaint, attach an image/PDF, submit, and show the live Dashboard counters updating immediately.
+3. **Database Persistence (30s):** Open **All Complaints**, search/filter, and refresh the page to prove data is persisted in Cloudflare D1.
+4. **Admin Security & Resolution (1m):** Open **Admin Panel**, enter an incorrect key to demonstrate `401 Unauthorized`, then enter the correct `ADMIN_KEY` and mark the complaint as **resolved** (showing the notification bell dot update).
+5. **Cron & Reports (1m):** Click **Run report now**, open **Reports**, and show the new summary row + category chart. Explain that the exact same `generateReport()` logic runs automatically every day at **8:00 AM IST** via `[triggers]`.
+6. **Cloudflare Dashboard / IaC Wrap-Up (1m):** Briefly show `wrangler.toml` (IaC), `schema.sql`, and the Cloudflare Workers & Pages dashboard (Cron Trigger + Logs).
+
+---
+
+## 12. Known Limitations & Future Scope
+
+- Single shared `ADMIN_KEY` instead of multi-user role-based authentication (e.g., JWT / OAuth).
+- "My Complaints" uses a browser-generated `client_id` in `localStorage` rather than student login accounts.
+- Attachments are stored as Base64 in D1 (250 KB limit); a production upgrade would store files in **Cloudflare R2** or **AWS S3**.
+- Email/push notifications are not yet integrated.
